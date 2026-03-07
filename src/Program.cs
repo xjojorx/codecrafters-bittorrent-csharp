@@ -30,6 +30,7 @@ internal class Program
 
     private static (BtValue, int) Decode(ReadOnlySpan<char> encodedValue)
     {
+        // Console.WriteLine($"Decoding '{encodedValue}'");
         switch (encodedValue[0])
         {
             case var c when char.IsDigit(c):
@@ -64,6 +65,23 @@ internal class Program
 
                 return (new BtValue(list), idx+1);
             } break;
+            case 'd': {
+                var dict = new Dictionary<string, BtValue>();
+                var idx = 1;
+                while(encodedValue[idx] != 'e') {
+                    var (val, next) = Decode(encodedValue.Slice(idx));
+                    if(val.Kind != BtKind.String) {
+                        throw new Exception("keys must be strings");
+                    }
+                    var key = val.AsStr;
+                    idx += next;
+                    (val, next) = Decode(encodedValue.Slice(idx));
+                    dict.Add(key, val);
+                    idx += next;
+                }
+
+                return (new BtValue(dict), idx+1);
+            }
             default:
                 throw new InvalidOperationException($"Invalid encoded value: {encodedValue}");
         }
@@ -77,6 +95,7 @@ public struct BtValue {
     public string AsStr{get;set;}
     public Int64 AsInt{get;set;}
     public List<BtValue>? AsList{get;set;}
+    public Dictionary<string, BtValue>? AsDict{get;set;}
 
     public BtValue(string str){
         Kind = BtKind.String;
@@ -90,6 +109,10 @@ public struct BtValue {
         Kind = BtKind.List;
         AsList = val;
     }
+    public BtValue(Dictionary<string, BtValue> val){
+        Kind = BtKind.Dictionary;
+        AsDict = val;
+    }
 
     public override string ToString() {
         switch(Kind) {
@@ -97,8 +120,23 @@ public struct BtValue {
             case BtKind.Int: return JsonSerializer.Serialize(AsInt);
             case BtKind.List: {
                 var sb = new StringBuilder("[");
-                sb.Append(String.Join(", ", AsList!.Select(it => it.ToString())));
+                sb.Append(String.Join(",", AsList!.Select(it => it.ToString())));
                 sb.Append("]");
+                return sb.ToString();
+            }
+            case BtKind.Dictionary: {
+                var sb = new StringBuilder("{");
+
+                var vals = new List<string>(capacity: AsDict!.Count);
+
+                foreach (var key in AsDict!.Keys.Order())
+                {
+                   var val = AsDict[key];
+                   vals.Add($"\"{key}\":{val}");
+                }
+                sb.Append(string.Join(',', vals));
+                
+                sb.Append("}");
                 return sb.ToString();
             }
             default: 
@@ -111,4 +149,5 @@ public enum BtKind: byte {
     String,
     Int,
     List,
+    Dictionary,
 }
