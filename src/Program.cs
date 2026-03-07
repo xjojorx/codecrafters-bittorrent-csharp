@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 
 internal class Program
@@ -15,11 +18,9 @@ internal class Program
         // Parse command and act accordingly
         if (command == "decode")
         {
-            // You can use print statements as follows for debugging, they'll be visible when running tests.
-            Console.Error.WriteLine("Logs from your program will appear here!");
-
             var encodedValue = param;
-            Decode(encodedValue);
+            var (val, _) = Decode(encodedValue);
+            Console.WriteLine(val);
         }
         else
         {
@@ -27,40 +28,87 @@ internal class Program
         }
     }
 
-    private static void Decode(string encodedValue)
+    private static (BtValue, int) Decode(ReadOnlySpan<char> encodedValue)
     {
         switch (encodedValue[0])
         {
             case var c when char.IsDigit(c):
             {
-                var str = DecodeString(encodedValue);
-                Console.WriteLine(JsonSerializer.Serialize(str));
+                var colonIndex = encodedValue.IndexOf(':');
+                if (colonIndex == -1)
+                {
+                    throw new InvalidOperationException($"Invalid encoded value: {encodedValue}");
+                }
+                var strLength = int.Parse(encodedValue[..colonIndex]);
+                string strValue = encodedValue.Slice(colonIndex + 1, strLength).ToString();
+                // Console.WriteLine(JsonSerializer.Serialize(strValue));
+                return (new BtValue(strValue), colonIndex + 1 + strLength);
             } break;
             case 'i': {
                 var end = encodedValue.IndexOf('e');
-                if( end == -1){
-                    throw new InvalidOperationException("Invalid encoded value: " + encodedValue);
+                if(end == -1){
+                    throw new InvalidOperationException($"Invalid encoded value: {encodedValue}");
                 }
-                var num = Int64.Parse(encodedValue.Substring(1,end-1));
-                Console.WriteLine(JsonSerializer.Serialize(num));
+                var num = Int64.Parse(encodedValue.Slice(1,end-1));
+                // Console.WriteLine(JsonSerializer.Serialize(num));
+                return (new BtValue(num), end+1);
             }break;
+            case 'l':{
+                var list = new List<BtValue>(16);
+                var idx = 1;
+                while(encodedValue[idx] != 'e') {
+                    var (item, next) = Decode(encodedValue.Slice(idx));
+                    list.Add(item);
+                    idx += next;
+                }
+
+                return (new BtValue(list), idx+1);
+            } break;
             default:
-                throw new InvalidOperationException("Unhandled encoded value: " + encodedValue);
+                throw new InvalidOperationException($"Invalid encoded value: {encodedValue}");
         }
     }
 
-    private static string DecodeString(string encodedValue)
-    {
-        var colonIndex = encodedValue.IndexOf(':');
-        if (colonIndex != -1)
-        {
-            var strLength = int.Parse(encodedValue[..colonIndex]);
-            var strValue = encodedValue.Substring(colonIndex + 1, strLength);
-            return strValue;
-        }
-        else
-        {
-            throw new InvalidOperationException("Invalid encoded value: " + encodedValue);
+}
+
+public struct BtValue {
+
+    public BtKind Kind{get;set;}
+    public string AsStr{get;set;}
+    public Int64 AsInt{get;set;}
+    public List<BtValue>? AsList{get;set;}
+
+    public BtValue(string str){
+        Kind = BtKind.String;
+        AsStr = str;
+    }
+    public BtValue(Int64 val){
+        Kind = BtKind.Int;
+        AsInt = val;
+    }
+    public BtValue(List<BtValue> val){
+        Kind = BtKind.List;
+        AsList = val;
+    }
+
+    public override string ToString() {
+        switch(Kind) {
+            case BtKind.String: return JsonSerializer.Serialize(AsStr);
+            case BtKind.Int: return JsonSerializer.Serialize(AsInt);
+            case BtKind.List: {
+                var sb = new StringBuilder("[");
+                sb.Append(String.Join(", ", AsList!.Select(it => it.ToString())));
+                sb.Append("]");
+                return sb.ToString();
+            }
+            default: 
+                throw new Exception("unexpected type");
         }
     }
+}
+
+public enum BtKind: byte {
+    String,
+    Int,
+    List,
 }
