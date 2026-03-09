@@ -3,12 +3,16 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
+using System.Text.Encodings.Web;
+using System.Web;
+using System.Net;
+using System.Runtime.InteropServices;
 
 namespace CodeCrafters.BitTorrent;
 
 internal class Program
 {
-    private static void Main(string[] args)
+    private static async Task Main(string[] args)
     {
         // Parse arguments
         var (command, param) = args.Length switch
@@ -45,6 +49,18 @@ internal class Program
                     }
                 }
                 break;
+            case "peers":
+                {
+                    var torrent = ReadTorrentFile(param);
+                    var peers = await GetPeers(torrent);
+
+                    foreach (var peer in peers.Peers)
+                    {
+                        Console.WriteLine(peer);
+                    }
+
+                    break;
+                }
             default:
                 throw new InvalidOperationException($"Invalid command: {command}");
         }
@@ -71,6 +87,47 @@ internal class Program
 
         return res;
     }
+
+    public static string BuildPeerRequestUrl(Torrent torrent)
+    {
+        var encoded = Bencode.Encode(new BtValue(torrent.Info));
+        byte[] hash = SHA1.HashData(encoded);
+        string infoHash = HttpUtility.UrlEncode(hash);
+        string peerId = "alskdjfhqpwoeiruzxno";
+        int clientPort = 6881;
+        int uploaded = 0;
+        int downloaded = 0;
+        long left = torrent.FileLength;
+        int compact = 1;
+
+        return $"{torrent.Announce}?info_hash={infoHash}&peer_id={peerId}&port={clientPort}&uploaded={uploaded}&downloaded={downloaded}&left={left}&compact={compact}";
+    }
+    public static async Task<PeersResponse> GetPeers(Torrent torrent)
+    {
+        var url = BuildPeerRequestUrl(torrent);
+        using var http = new HttpClient();
+        var res = await http.GetAsync(url);
+
+        res.EnsureSuccessStatusCode();
+
+        var encoded = await res.Content.ReadAsByteArrayAsync();
+        var result = Bencode.Decode(encoded);
+        if (!result.TryGetDictionary(out var dict))
+        {
+            throw new Exception("not a bencoded dictionary");
+        }
+
+        var interval = dict["interval"].AsInt;
+        var peersStr = dict["peers"].AsBytes!;
+
+        var peers = peersStr.Chunk(6).Select(b => Peer.FromBytes(b)).ToList();
+        return new PeersResponse
+        {
+            Interval = interval,
+            Peers = peers,
+        };
+    }
+
 }
 
 public struct Torrent
@@ -81,4 +138,40 @@ public struct Torrent
     public string fileName;
     public Int64 PieceLength;
     public List<byte[]> PieceHashes;
+}
+
+
+public struct PeersResponse
+{
+    public long Interval { get; set; }
+    public List<Peer> Peers { get; set; }
+}
+public struct Peer
+{
+    uint IP { get; set; }
+    ushort Port { get; set; }
+
+    public Peer(uint ip, ushort port)
+    {
+        IP = ip;
+        Port = port;
+    }
+
+    public static Peer FromBytes(ReadOnlySpan<byte> bytes)
+    {
+        uint ip = BitConverter.ToUInt32(bytes.Slice(0, 4));
+        var pbytes = bytes.Slice(4);
+        ushort port = (ushort)((pbytes[0] << 8) | (pbytes[1]));
+        return new Peer(ip, port);
+    }
+
+    public override string ToString()
+    {
+        Span<uint> ipspan = stackalloc uint[] { IP };
+        ReadOnlySpan<byte> ip = MemoryMarshal.AsBytes(ipspan);
+
+        return $"{ip[0]}.{ip[1]}.{ip[2]}.{ip[3]}:{Port}";
+    }
+
+
 }
