@@ -7,11 +7,13 @@ using System.Text.Encodings.Web;
 using System.Web;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Net.Sockets;
 
 namespace CodeCrafters.BitTorrent;
 
 internal class Program
 {
+    const string clientPeerId = "alskdjfhqpwoeiruzxno";
     private static async Task Main(string[] args)
     {
         // Parse arguments
@@ -61,10 +63,24 @@ internal class Program
 
                     break;
                 }
+            case "handshake":
+                {
+                    var reqPeer = args[2];
+
+                    var torrent = ReadTorrentFile(param);
+                    var peersResponse = await GetPeers(torrent);
+                    var peer = peersResponse.Peers.First(p => p.ToString() == reqPeer);
+
+                    string peerId = await Handshake(torrent, peer);
+                    Console.WriteLine($"Peer ID: {peerId}");
+
+                    break;
+                }
             default:
                 throw new InvalidOperationException($"Invalid command: {command}");
         }
     }
+
 
     private static Torrent ReadTorrentFile(string path)
     {
@@ -93,7 +109,7 @@ internal class Program
         var encoded = Bencode.Encode(new BtValue(torrent.Info));
         byte[] hash = SHA1.HashData(encoded);
         string infoHash = HttpUtility.UrlEncode(hash);
-        string peerId = "alskdjfhqpwoeiruzxno";
+        string peerId = clientPeerId;
         int clientPort = 6881;
         int uploaded = 0;
         int downloaded = 0;
@@ -128,6 +144,40 @@ internal class Program
         };
     }
 
+    private static async Task<string> Handshake(Torrent torrent, Peer peer)
+    {
+        byte[] msg;
+        using (var sink = new MemoryStream(capacity: 68))
+        {
+            sink.WriteByte(19);
+            sink.Write(Encoding.ASCII.GetBytes("BitTorrent protocol"));
+            sink.Write(new byte[8]);
+
+            var encoded = Bencode.Encode(new BtValue(torrent.Info));
+            byte[] hash = SHA1.HashData(encoded);
+            sink.Write(hash);
+            sink.Write(Encoding.ASCII.GetBytes(clientPeerId));
+            msg = sink.ToArray();
+        }
+        using TcpClient client = new();
+        IPEndPoint endPoint = new(new IPAddress(peer.IP), peer.Port);
+        await client.ConnectAsync(endPoint);
+
+        await using NetworkStream stream = client.GetStream();
+        await stream.WriteAsync(msg);
+
+        Memory<byte> buff = new byte[1024];
+        int received = await stream.ReadAsync(buff);
+        var rec = buff.Span.Slice(0, received);
+
+        var peerIdBytes = rec.Slice(48);
+        // string peerId = Encoding.UTF8.GetString(peerIdBytes);
+        string peerId = Convert.ToHexStringLower(peerIdBytes);
+
+        return peerId;
+    }
+
+
 }
 
 public struct Torrent
@@ -148,8 +198,8 @@ public struct PeersResponse
 }
 public struct Peer
 {
-    uint IP { get; set; }
-    ushort Port { get; set; }
+    public uint IP { get; set; }
+    public ushort Port { get; set; }
 
     public Peer(uint ip, ushort port)
     {
