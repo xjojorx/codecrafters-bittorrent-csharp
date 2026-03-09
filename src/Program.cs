@@ -37,6 +37,12 @@ internal class Program
                     var encoded = Bencode.Encode(new BtValue(torrent.Info));
                     string hash = Convert.ToHexStringLower(SHA1.HashData(encoded));
                     Console.WriteLine($"Info Hash: {hash}");
+                    Console.WriteLine($"Piece Length: {torrent.PieceLength}");
+                    Console.WriteLine($"Piece Hashes:");
+                    foreach (var piece in torrent.PieceHashes)
+                    {
+                        Console.WriteLine(Convert.ToHexStringLower(piece));
+                    }
                 }
                 break;
             default:
@@ -60,8 +66,8 @@ internal class Program
         res.Info = info;
         res.FileLength = info["length"].AsInt;
         res.fileName = info["name"].AsStr!;
-        res.fileName = info["piece length"].AsStr!;
-        res.PieceHashes = info["pieces"].AsStr!.Chunk(40).Select(ca => ca.ToString()!).ToList();
+        res.PieceLength = info["piece length"].AsInt;
+        res.PieceHashes = info["pieces"].AsBytes!.Chunk(20).ToList();
 
         return res;
     }
@@ -74,5 +80,5 @@ public struct Torrent
     public Int64 FileLength;
     public string fileName;
     public Int64 PieceLength;
-    public List<string> PieceHashes;
+    public List<byte[]> PieceHashes;
 }
