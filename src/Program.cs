@@ -109,6 +109,18 @@ internal class Program
                     Console.WriteLine($"Info Hash: {magnet.InfoHash}");
                     break;
                 }
+            case "magnet_handshake":
+                {
+                    string link = param;
+                    var magnet = ParseMagnet(link);
+                    var peersResponse = await GetPeers(magnet);
+                    var peer = peersResponse.Peers.First();
+
+                    string peerId = await Handshake(magnet, peer);
+                    Console.WriteLine($"Peer ID: {peerId}");
+
+                    break;
+                }
             default:
                 throw new InvalidOperationException($"Invalid command: {command}");
         }
@@ -151,6 +163,19 @@ internal class Program
 
         return $"{torrent.Announce}?info_hash={infoHash}&peer_id={peerId}&port={clientPort}&uploaded={uploaded}&downloaded={downloaded}&left={left}&compact={compact}";
     }
+    public static string BuildPeerRequestUrl(Magnet magnet)
+    {
+        byte[] hash = Convert.FromHexString(magnet.InfoHash);
+        string infoHash = HttpUtility.UrlEncode(hash);
+        string peerId = clientPeerId;
+        int clientPort = 6881;
+        int uploaded = 0;
+        int downloaded = 0;
+        long left = 1;
+        int compact = 1;
+
+        return $"{magnet.Announce}?info_hash={infoHash}&peer_id={peerId}&port={clientPort}&uploaded={uploaded}&downloaded={downloaded}&left={left}&compact={compact}";
+    }
     public static async Task<PeersResponse> GetPeers(Torrent torrent)
     {
         var url = BuildPeerRequestUrl(torrent);
@@ -179,25 +204,39 @@ internal class Program
 
     private static byte[] BuildHandshake(Torrent torrent)
     {
+        var encoded = Bencode.Encode(new BtValue(torrent.Info));
+        byte[] hash = SHA1.HashData(encoded);
+        var msg = BuildHandshake(hash);
+        return msg;
+    }
+    private static byte[] BuildHandshake(Magnet magnet)
+    {
+        return BuildHandshake(Convert.FromHexString(magnet.InfoHash));
+    }
+    private static byte[] BuildHandshake(ReadOnlySpan<byte> hash)
+    {
         byte[] msg;
         using (var sink = new MemoryStream(capacity: 68))
         {
             sink.WriteByte(19);
             sink.Write(Encoding.ASCII.GetBytes("BitTorrent protocol"));
-            sink.Write(new byte[8]);
+            var reserved = new byte[8];
+            reserved[5] = 0x10;
+            sink.Write(reserved);
 
-            var encoded = Bencode.Encode(new BtValue(torrent.Info));
-            byte[] hash = SHA1.HashData(encoded);
+            // var encoded = Bencode.Encode(new BtValue(torrent.Info));
+            // byte[] hash = SHA1.HashData(encoded);
             sink.Write(hash);
             sink.Write(Encoding.ASCII.GetBytes(clientPeerId));
             msg = sink.ToArray();
         }
         return msg;
     }
+
     private static async Task<string> Handshake(Torrent torrent, Peer peer)
     {
 
-        using TcpClient client = await ConnectToPeer(torrent, peer);
+        using TcpClient client = await ConnectToPeer(peer);
 
         await using NetworkStream stream = client.GetStream();
         return await PerformHandshake(torrent, stream);
@@ -221,7 +260,7 @@ internal class Program
         return peerId;
     }
 
-    private static async Task<TcpClient> ConnectToPeer(Torrent torrent, Peer peer)
+    private static async Task<TcpClient> ConnectToPeer(Peer peer)
     {
         TcpClient client = new();
         try
@@ -240,7 +279,7 @@ internal class Program
     private static async Task<byte[]> DownloadPiece(Torrent torrent, Peer peer, int pieceIdx)
     {
         const int blockSize = 16 * 1024;
-        using TcpClient client = await ConnectToPeer(torrent, peer);
+        using TcpClient client = await ConnectToPeer(peer);
         await using NetworkStream stream = client.GetStream();
         byte[] buff = new byte[blockSize * 2];
         Memory<byte> mem = new(buff);
@@ -473,6 +512,60 @@ internal class Program
         res.Announce = HttpUtility.UrlDecode(qryParams["tr"]);
 
         return res;
+    }
+
+
+    public static async Task<PeersResponse> GetPeers(Magnet magnet)
+    {
+        var url = BuildPeerRequestUrl(magnet);
+        using var http = new HttpClient();
+        var res = await http.GetAsync(url);
+
+        res.EnsureSuccessStatusCode();
+
+        var encoded = await res.Content.ReadAsByteArrayAsync();
+        var result = Bencode.Decode(encoded);
+        if (!result.TryGetDictionary(out var dict))
+        {
+            throw new Exception("not a bencoded dictionary");
+        }
+
+        var interval = dict["interval"].AsInt;
+        var peersStr = dict["peers"].AsBytes!;
+
+        var peers = peersStr.Chunk(6).Select(b => Peer.FromBytes(b)).ToList();
+        return new PeersResponse
+        {
+            Interval = interval,
+            Peers = peers,
+        };
+    }
+
+    private static async Task<string> Handshake(Magnet magnet, Peer peer)
+    {
+
+        using TcpClient client = await ConnectToPeer(peer);
+
+        await using NetworkStream stream = client.GetStream();
+        return await PerformHandshake(magnet, stream);
+    }
+    private static Task<string> PerformHandshake(Magnet magnet, Stream stream)
+    {
+        Memory<byte> buff = new byte[1024];
+        return PerformHandshake(magnet, stream, buff);
+    }
+    private static async Task<string> PerformHandshake(Magnet magnet, Stream stream, Memory<byte> buffer)
+    {
+        var msg = BuildHandshake(magnet);
+        await stream.WriteAsync(msg);
+        var buff = new byte[68];
+        int received = await stream.ReadAsync(buff);
+
+        var peerIdBytes = new Span<byte>(buff).Slice(48);
+
+        string peerId = Convert.ToHexStringLower(peerIdBytes);
+        // Console.WriteLine(peerId);
+        return peerId;
     }
 
 }
