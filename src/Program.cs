@@ -358,18 +358,62 @@ internal class Program
     private static async Task DownloadFile(Torrent torrent, string outPath)
     {
         var peersResponse = await GetPeers(torrent);
-        var peer = peersResponse.Peers.First();
 
         var pieces = (int)Math.Ceiling(torrent.FileLength / (double)torrent.PieceLength);
         var piecePaths = Enumerable.Range(0, pieces).Select((p) => $"{outPath}.piece_{p}").ToArray();
 
+        var q = new Queue<(int, string)>();
+        foreach (var (i, path) in piecePaths.Index())
+        {
+            q.Enqueue((i, path));
+        }
+        var sem = new SemaphoreSlim(1, 1);
+
         try
         {
-            for (int i = 0; i < pieces; i++)
+            //1 task per peer
+            var tasks = new Task[peersResponse.Peers.Count];
+            for (int i = 0; i < peersResponse.Peers.Count; i++)
             {
-                var piece = await DownloadPiece(torrent, peer, i);
-                await File.WriteAllBytesAsync(piecePaths[i], piece);
+                int idx = i;
+                tasks[idx] = Task.Run(async () =>
+                {
+                    var peer = peersResponse.Peers[idx];
+                    while (q.Count > 0)
+                    {
+                        await sem.WaitAsync();
+                        int pieceIdx;
+                        string piecePath;
+                        try
+                        {
+                            if (q.TryDequeue(out var item))
+                            {
+                                (pieceIdx, piecePath) = item;
+                            }
+                            else
+                            {
+                                break;
+                            }
+                        }
+                        finally
+                        {
+                            sem.Release();
+                        }
+
+                        var piece = await DownloadPiece(torrent, peer, pieceIdx);
+                        await File.WriteAllBytesAsync(piecePath, piece);
+                    }
+                });
             }
+            await Task.WhenAll(tasks);
+
+            // for (int i = 0; i < pieces; i++)
+            // {
+            //     var peer = peersResponse.Peers[i % peersResponse.Peers.Count];
+
+            //     var piece = await DownloadPiece(torrent, peer, i);
+            //     await File.WriteAllBytesAsync(piecePaths[i], piece);
+            // }
 
             using (var sink = File.OpenWrite(outPath))
             {
