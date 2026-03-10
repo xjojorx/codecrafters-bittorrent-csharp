@@ -89,6 +89,17 @@ internal class Program
                     await File.WriteAllBytesAsync(outPath, res);
                     break;
                 }
+            case "download":
+                {
+                    string outPath = args[2];
+                    string filePath = args[3];
+
+                    var torrent = ReadTorrentFile(filePath);
+
+                    await DownloadFile(torrent, outPath);
+
+                    break;
+                }
             default:
                 throw new InvalidOperationException($"Invalid command: {command}");
         }
@@ -344,6 +355,47 @@ internal class Program
         }
     }
 
+    private static async Task DownloadFile(Torrent torrent, string outPath)
+    {
+        var peersResponse = await GetPeers(torrent);
+        var peer = peersResponse.Peers.First();
+
+        var pieces = (int)Math.Ceiling(torrent.FileLength / (double)torrent.PieceLength);
+        var piecePaths = Enumerable.Range(0, pieces).Select((p) => $"{outPath}.piece_{p}").ToArray();
+
+        try
+        {
+            for (int i = 0; i < pieces; i++)
+            {
+                var piece = await DownloadPiece(torrent, peer, i);
+                await File.WriteAllBytesAsync(piecePaths[i], piece);
+            }
+
+            using (var sink = File.OpenWrite(outPath))
+            {
+                foreach (string filename in piecePaths)
+                {
+                    using (var src = new FileStream(filename, FileMode.Open))
+                    {
+                        await src.CopyToAsync(sink);
+                    }
+                }
+            }
+
+
+        }
+        finally
+        {
+            foreach (string filename in piecePaths)
+            {
+                if (File.Exists(filename))
+                {
+                    File.Delete(filename);
+                }
+            }
+        }
+
+    }
 
 
 }
