@@ -359,7 +359,7 @@ internal class Program
         }
         return result;
     }
-    private static async Task<PeerMessage> ReadMessage(NetworkStream stream, byte[] buffer)
+    private static async Task<PeerMessage> ReadMessage(Stream stream, byte[] buffer)
     {
         await stream.ReadExactlyAsync(buffer, 0, 4);
         var span = new Span<byte>(buffer);
@@ -372,8 +372,8 @@ internal class Program
         return new PeerMessage(msgId, 5, len - 1);
     }
 
-    public static ValueTask SendMessage(NetworkStream stream, MessageId id, Memory<byte> payload) => SendMessage(stream, id, payload.Span);
-    public static ValueTask SendMessage(NetworkStream stream, MessageId id, ReadOnlySpan<byte> payload)
+    public static ValueTask SendMessage(Stream stream, MessageId id, Memory<byte> payload) => SendMessage(stream, id, payload.Span);
+    public static ValueTask SendMessage(Stream stream, MessageId id, ReadOnlySpan<byte> payload)
     {
         int len = payload.Length;
         var msg = new byte[4 + 1 + len];
@@ -556,14 +556,52 @@ internal class Program
     }
     private static async Task<string> PerformHandshake(Magnet magnet, Stream stream, Memory<byte> buffer)
     {
-        var msg = BuildHandshake(magnet);
-        await stream.WriteAsync(msg);
+        var handMsg = BuildHandshake(magnet);
+        await stream.WriteAsync(handMsg);
         var buff = new byte[68];
         int received = await stream.ReadAsync(buff);
 
         var peerIdBytes = new Span<byte>(buff).Slice(48);
 
+        var reserbytes = new Span<byte>(buff, 20, 8);
+
+        bool supportExt = (reserbytes[5] & 0x10) > 0;
         string peerId = Convert.ToHexStringLower(peerIdBytes);
+
+        var msgBuffer = new byte[4096];
+        var mem = new Memory<byte>(msgBuffer);
+        var msg = await ReadMessage(stream, msgBuffer);
+        if (msg.Id != MessageId.BitField)
+        {
+            throw new Exception($"unexpected message of id {msg.Id}");
+        }
+        var payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
+
+        if (supportExt)
+        {
+            Console.WriteLine("supported");
+            var dict = new Dictionary<string, BtValue>();
+            dict["ut_metadata"] = new BtValue(1);
+            dict["ut_pex"] = new BtValue(2);
+            var extDict = new Dictionary<string, BtValue>();
+            extDict["m"] = new(dict);
+            var encoded = Bencode.Encode(new(extDict));
+            var extPayload = new byte[encoded.Length + 1];
+            extPayload[0] = 0; // extension handshake
+            encoded.CopyTo(extPayload, 1);
+            await SendMessage(stream, MessageId.Extension, new Memory<byte>(extPayload));
+            Console.WriteLine("Extension handshake sent");
+            // msg = await ReadMessage(stream, msgBuffer);
+            // if (msg.Id != MessageId.Extension)
+            // {
+            //     throw new Exception($"unexpected message of id {msg.Id}, expected extension (20)");
+            // }
+            // payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
+            // Console.WriteLine("got ext response");
+        }
+
+
+
         // Console.WriteLine(peerId);
         return peerId;
     }
@@ -625,6 +663,7 @@ public enum MessageId : byte
     BitField = 5,
     Request = 6,
     Piece = 7,
+    Extension = 20,
 }
 
 public struct PeerMessage(MessageId id, int start, int length)
