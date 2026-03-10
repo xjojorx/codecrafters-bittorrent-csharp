@@ -122,6 +122,27 @@ internal class Program
 
                     break;
                 }
+            case "magnet_info":
+                {
+                    string link = param;
+                    var magnet = ParseMagnet(link);
+                    var peersResponse = await GetPeers(magnet);
+                    var peer = peersResponse.Peers.First();
+
+                    var (peerId, extensionId) = await Handshake(magnet, peer);
+                    Torrent torrent = await MagnetTorrentInfo(magnet, peer);
+
+                    var encoded = Bencode.Encode(new BtValue(torrent.Info));
+                    string hash = Convert.ToHexStringLower(SHA1.HashData(encoded));
+                    Console.WriteLine($"Info Hash: {hash}");
+                    Console.WriteLine($"Piece Length: {torrent.PieceLength}");
+                    Console.WriteLine($"Piece Hashes:");
+                    foreach (var piece in torrent.PieceHashes)
+                    {
+                        Console.WriteLine(Convert.ToHexStringLower(piece));
+                    }
+                    break;
+                }
             default:
                 throw new InvalidOperationException($"Invalid command: {command}");
         }
@@ -373,6 +394,7 @@ internal class Program
         return new PeerMessage(msgId, 5, len - 1);
     }
 
+    public static ValueTask SendMessage(Stream stream, MessageId id, byte[] payload) => SendMessage(stream, id, new Memory<byte>(payload));
     public static ValueTask SendMessage(Stream stream, MessageId id, Memory<byte> payload) => SendMessage(stream, id, payload.Span);
     public static ValueTask SendMessage(Stream stream, MessageId id, ReadOnlySpan<byte> payload)
     {
@@ -615,6 +637,36 @@ internal class Program
         long extensionId = responseDict["m"].AsDict!["ut_metadata"].AsInt!;
         return (peerId, (int)extensionId);
 
+    }
+    private static async Task<Torrent> MagnetTorrentInfo(Magnet magnet, Peer peer)
+    {
+        using TcpClient client = await ConnectToPeer(peer);
+
+        await using NetworkStream stream = client.GetStream();
+        var (peerId, extensionId) = await PerformHandshake(magnet, stream);
+
+        var reqDict = new Dictionary<string, BtValue>();
+        reqDict["msg_type"] = new(0); //request
+        reqDict["piece"] = new(0); //piece idx
+        var dictBytes = Bencode.Encode(new(reqDict));
+        byte[] reqPayload = new byte[dictBytes.Length + 1];
+        reqPayload[0] = (byte)extensionId;
+        dictBytes.CopyTo(reqPayload, 1);
+
+        //send request extension message
+        await SendMessage(stream, MessageId.Extension, reqPayload);
+        Console.WriteLine("sent extension request");
+
+        Torrent result = new Torrent
+        {
+            Announce = magnet.Announce,
+            //Info = Bencode.Decode(Convert.FromHexString(magnet.InfoHash)).AsDict!,
+            FileLength = -1,
+            fileName = magnet.FileName,
+            PieceLength = -1,
+            PieceHashes = [],
+        };
+        return result;
     }
 
 }
