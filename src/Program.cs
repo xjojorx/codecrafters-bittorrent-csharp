@@ -116,8 +116,9 @@ internal class Program
                     var peersResponse = await GetPeers(magnet);
                     var peer = peersResponse.Peers.First();
 
-                    string peerId = await Handshake(magnet, peer);
+                    var (peerId, extensionId) = await Handshake(magnet, peer);
                     Console.WriteLine($"Peer ID: {peerId}");
+                    Console.WriteLine($"Peer Metadata Extension ID: {extensionId}");
 
                     break;
                 }
@@ -541,7 +542,7 @@ internal class Program
         };
     }
 
-    private static async Task<string> Handshake(Magnet magnet, Peer peer)
+    private static async Task<(string, int)> Handshake(Magnet magnet, Peer peer)
     {
 
         using TcpClient client = await ConnectToPeer(peer);
@@ -549,12 +550,12 @@ internal class Program
         await using NetworkStream stream = client.GetStream();
         return await PerformHandshake(magnet, stream);
     }
-    private static Task<string> PerformHandshake(Magnet magnet, Stream stream)
+    private static Task<(string, int)> PerformHandshake(Magnet magnet, Stream stream)
     {
         Memory<byte> buff = new byte[1024];
         return PerformHandshake(magnet, stream, buff);
     }
-    private static async Task<string> PerformHandshake(Magnet magnet, Stream stream, Memory<byte> buffer)
+    private static async Task<(string, int)> PerformHandshake(Magnet magnet, Stream stream, Memory<byte> buffer)
     {
         var handMsg = BuildHandshake(magnet);
         await stream.WriteAsync(handMsg);
@@ -577,33 +578,43 @@ internal class Program
         }
         var payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
 
-        if (supportExt)
+        if (!supportExt)
         {
-            Console.WriteLine("supported");
-            var dict = new Dictionary<string, BtValue>();
-            dict["ut_metadata"] = new BtValue(1);
-            dict["ut_pex"] = new BtValue(2);
-            var extDict = new Dictionary<string, BtValue>();
-            extDict["m"] = new(dict);
-            var encoded = Bencode.Encode(new(extDict));
-            var extPayload = new byte[encoded.Length + 1];
-            extPayload[0] = 0; // extension handshake
-            encoded.CopyTo(extPayload, 1);
-            await SendMessage(stream, MessageId.Extension, new Memory<byte>(extPayload));
-            Console.WriteLine("Extension handshake sent");
-            // msg = await ReadMessage(stream, msgBuffer);
-            // if (msg.Id != MessageId.Extension)
-            // {
-            //     throw new Exception($"unexpected message of id {msg.Id}, expected extension (20)");
-            // }
-            // payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
-            // Console.WriteLine("got ext response");
+            // Console.WriteLine(peerId);
+            return (peerId, -1);
         }
+        Console.WriteLine("supported");
+        var dict = new Dictionary<string, BtValue>();
+        dict["ut_metadata"] = new BtValue(1);
+        dict["ut_pex"] = new BtValue(2);
+        var extDict = new Dictionary<string, BtValue>();
+        extDict["m"] = new(dict);
+        var encoded = Bencode.Encode(new(extDict));
+        var extPayload = new byte[encoded.Length + 1];
+        extPayload[0] = 0; // extension handshake
+        encoded.CopyTo(extPayload, 1);
+        await SendMessage(stream, MessageId.Extension, new Memory<byte>(extPayload));
+        Console.WriteLine("Extension handshake sent");
+        msg = await ReadMessage(stream, msgBuffer);
+        if (msg.Id != MessageId.Extension)
+        {
+            throw new Exception($"unexpected message of id {msg.Id}, expected extension (20)");
+        }
+        payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
+        Console.WriteLine("got ext response");
+        if (payload[0] != 0)
+        {
+            throw new Exception("Not an extension handshake");
+        }
+        var encodedResponse = payload.Slice(1);
+        var btValue = Bencode.Decode(encodedResponse);
+        if (!btValue.TryGetDictionary(out var responseDict))
+        {
+            throw new Exception("Not a dictionary");
+        }
+        long extensionId = responseDict["m"].AsDict!["ut_metadata"].AsInt!;
+        return (peerId, (int)extensionId);
 
-
-
-        // Console.WriteLine(peerId);
-        return peerId;
     }
 
 }
