@@ -76,6 +76,19 @@ internal class Program
 
                     break;
                 }
+            case "download_piece":
+                {
+                    string outPath = args[2];
+                    string filePath = args[3];
+                    int pieceIdx = int.Parse(args[4]);
+                    var torrent = ReadTorrentFile(filePath);
+                    var peersResponse = await GetPeers(torrent);
+                    var peer = peersResponse.Peers.First();
+
+                    var res = await DownloadPiece(torrent, peer, pieceIdx);
+                    await File.WriteAllBytesAsync(outPath, res);
+                    break;
+                }
             default:
                 throw new InvalidOperationException($"Invalid command: {command}");
         }
@@ -144,7 +157,7 @@ internal class Program
         };
     }
 
-    private static async Task<string> Handshake(Torrent torrent, Peer peer)
+    private static byte[] BuildHandshake(Torrent torrent)
     {
         byte[] msg;
         using (var sink = new MemoryStream(capacity: 68))
@@ -159,23 +172,178 @@ internal class Program
             sink.Write(Encoding.ASCII.GetBytes(clientPeerId));
             msg = sink.ToArray();
         }
-        using TcpClient client = new();
-        IPEndPoint endPoint = new(new IPAddress(peer.IP), peer.Port);
-        await client.ConnectAsync(endPoint);
+        return msg;
+    }
+    private static async Task<string> Handshake(Torrent torrent, Peer peer)
+    {
+
+        using TcpClient client = await ConnectToPeer(torrent, peer);
 
         await using NetworkStream stream = client.GetStream();
-        await stream.WriteAsync(msg);
-
+        return await PerformHandshake(torrent, stream);
+    }
+    private static Task<string> PerformHandshake(Torrent torrent, Stream stream)
+    {
         Memory<byte> buff = new byte[1024];
+        return PerformHandshake(torrent, stream, buff);
+    }
+    private static async Task<string> PerformHandshake(Torrent torrent, Stream stream, Memory<byte> buffer)
+    {
+        var msg = BuildHandshake(torrent);
+        await stream.WriteAsync(msg);
+        var buff = new byte[68];
         int received = await stream.ReadAsync(buff);
-        var rec = buff.Span.Slice(0, received);
 
-        var peerIdBytes = rec.Slice(48);
-        // string peerId = Encoding.UTF8.GetString(peerIdBytes);
+        var peerIdBytes = new Span<byte>(buff).Slice(48);
+
         string peerId = Convert.ToHexStringLower(peerIdBytes);
-
+        // Console.WriteLine(peerId);
         return peerId;
     }
+
+    private static async Task<TcpClient> ConnectToPeer(Torrent torrent, Peer peer)
+    {
+        TcpClient client = new();
+        try
+        {
+            IPEndPoint endPoint = new(new IPAddress(peer.IP), peer.Port);
+            await client.ConnectAsync(endPoint);
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<byte[]> DownloadPiece(Torrent torrent, Peer peer, int pieceIdx)
+    {
+        const int blockSize = 16 * 1024;
+        using TcpClient client = await ConnectToPeer(torrent, peer);
+        await using NetworkStream stream = client.GetStream();
+        byte[] buff = new byte[blockSize * 2];
+        Memory<byte> mem = new(buff);
+        string peerId = await PerformHandshake(torrent, stream, buff);
+
+        var msg = await ReadMessage(stream, buff);
+        if (msg.Id != MessageId.BitField)
+        {
+            throw new Exception($"unexpected message of id {msg.Id}");
+        }
+        var payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
+
+        //send interested
+        await SendMessage(stream, MessageId.Interested, Span<byte>.Empty);
+
+        // wait for unchoke
+        msg = await ReadMessage(stream, buff);
+        if (msg.Id != MessageId.Unchoke)
+        {
+            throw new Exception($"unexpected message of id {msg.Id}");
+        }
+        payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
+
+        //for now, do sequential requests
+
+        int pieceLength = (int)torrent.PieceLength;
+        var pieces = Math.Ceiling(torrent.FileLength / (double)torrent.PieceLength);
+        // Console.WriteLine($"{pieces} pieces");
+        if (pieceIdx == pieces - 1)
+        {
+            var mod = torrent.FileLength % torrent.PieceLength;
+            if (mod != 0)
+            {
+                pieceLength = (int)mod;
+            }
+        }
+        int numBlocks = (int)(pieceLength / blockSize);
+        if (pieceLength % blockSize != 0)
+        {
+            numBlocks++;
+        }
+        byte[] pieceBytes = new byte[pieceLength];
+        Memory<byte> piece = new(pieceBytes);
+        // Console.WriteLine($"Piece is {pieceLength} bytes");
+        Memory<byte> requestPayload = new byte[4 + 4 + 4];
+        for (int i = 0; i < numBlocks; i++)
+        {
+            // requestPayload.Clear();
+            int blockOffset = blockSize * i;
+            // Console.WriteLine($"Request block {i}/{numBlocks} offset {blockOffset} of a piece of length {pieceLength}");
+            int blockLength = Math.Min(blockSize, piece.Length - blockOffset);
+            IntToBytes(pieceIdx, requestPayload.Span.Slice(0, 4));
+            IntToBytes(blockOffset, requestPayload.Span.Slice(4, 4));
+            IntToBytes(blockLength, requestPayload.Span.Slice(8, 4));
+
+            await SendMessage(stream, MessageId.Request, requestPayload);
+
+            // wait for piece
+            msg = await ReadMessage(stream, buff);
+            if (msg.Id != MessageId.Piece)
+            {
+                throw new Exception($"unexpected message of id {msg.Id}, expected piece (7)");
+            }
+            payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
+
+            int receivedBlock = BytesToInt(payload.Slice(0, 4));
+            int receivedOffset = BytesToInt(payload.Slice(4, 4));
+            // Console.WriteLine($"piece index: {receivedBlock}, block begin: {receivedOffset}, payload_size: {payload.Length}");
+            var content = payload.Slice(8);
+            content.CopyTo(piece.Span.Slice(receivedOffset));
+        }
+        var result = piece.ToArray();
+        var hash = SHA1.HashData(result);
+        if (!hash.SequenceEqual(torrent.PieceHashes[pieceIdx]))
+        {
+            throw new Exception("hashes don't match");
+        }
+        return result;
+    }
+    private static async Task<PeerMessage> ReadMessage(NetworkStream stream, byte[] buffer)
+    {
+        await stream.ReadExactlyAsync(buffer, 0, 4);
+        var span = new Span<byte>(buffer);
+        var len = BytesToInt(span.Slice(0, 4));
+        // Console.WriteLine($"len: {len}");
+
+        await stream.ReadExactlyAsync(buffer, 4, 1);
+        var msgId = (MessageId)buffer[4];
+        await stream.ReadExactlyAsync(buffer, 5, len - 1);
+        return new PeerMessage(msgId, 5, len - 1);
+    }
+
+    public static ValueTask SendMessage(NetworkStream stream, MessageId id, Memory<byte> payload) => SendMessage(stream, id, payload.Span);
+    public static ValueTask SendMessage(NetworkStream stream, MessageId id, ReadOnlySpan<byte> payload)
+    {
+        int len = payload.Length;
+        var msg = new byte[4 + 1 + len];
+        IntToBytes(len + 1, new Span<byte>(msg, 0, 4));
+        msg[4] = (byte)id;
+        payload.CopyTo(new Span<byte>(msg, 5, len));
+
+        return stream.WriteAsync(msg);
+    }
+
+    private static int BytesToInt(ReadOnlySpan<byte> bytes)
+    {
+        int n = 0;
+        for (int i = 0; i < Math.Min(bytes.Length, 4); i++)
+        {
+            n = (n << 8) | bytes[i];
+        }
+        return n;
+    }
+    private static void IntToBytes(int num, Span<byte> dest)
+    {
+        int n = num;
+        for (int i = 3; i > 0; i--)
+        {
+            dest[i] = (byte)(n & 0xFF);
+            n = n >> 8;
+        }
+    }
+
 
 
 }
@@ -224,4 +392,22 @@ public struct Peer
     }
 
 
+}
+
+public enum MessageId : byte
+{
+    Unchoke = 1,
+    Interested = 2,
+    Unknown3 = 3,
+    Unknown4 = 4,
+    BitField = 5,
+    Request = 6,
+    Piece = 7,
+}
+
+public struct PeerMessage(MessageId id, int start, int length)
+{
+    public int PayloadStart { get; set; } = start;
+    public int PayloadLength { get; set; } = length;
+    public MessageId Id { get; set; } = id;
 }
