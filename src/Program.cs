@@ -8,6 +8,7 @@ using System.Web;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 
 namespace CodeCrafters.BitTorrent;
 
@@ -98,6 +99,14 @@ internal class Program
 
                     await DownloadFile(torrent, outPath);
 
+                    break;
+                }
+            case "magnet_parse":
+                {
+                    string link = param;
+                    var magnet = ParseMagnet(link);
+                    Console.WriteLine($"Tracker URL: {magnet.Announce}");
+                    Console.WriteLine($"Info Hash: {magnet.InfoHash}");
                     break;
                 }
             default:
@@ -441,6 +450,30 @@ internal class Program
 
     }
 
+    public static Magnet ParseMagnet(string magnetLink)
+    {
+        if (!magnetLink.StartsWith("magnet:"))
+        {
+            throw new Exception("Not a magnet link");
+        }
+        var match = Regex.Match(magnetLink, @"(\&|\?)([^&?=]+)=([^&?]+)");
+        Dictionary<string, string> qryParams = new();
+        while (match.Success)
+        {
+            string key = match.Groups[2].Value;
+            string val = match.Groups[3].Value;
+            // Console.WriteLine($"{key} -> {val}");
+            qryParams[key] = val;
+
+            match = match.NextMatch();
+        }
+        var res = new Magnet();
+        res.InfoHash = HttpUtility.UrlDecode(qryParams["xt"].Substring(9));
+        res.FileName = HttpUtility.UrlDecode(qryParams["dn"]);
+        res.Announce = HttpUtility.UrlDecode(qryParams["tr"]);
+
+        return res;
+    }
 
 }
 
@@ -506,4 +539,11 @@ public struct PeerMessage(MessageId id, int start, int length)
     public int PayloadStart { get; set; } = start;
     public int PayloadLength { get; set; } = length;
     public MessageId Id { get; set; } = id;
+}
+
+public struct Magnet
+{
+    public string InfoHash { get; set; }
+    public string FileName { get; set; }
+    public string Announce { get; set; }
 }
