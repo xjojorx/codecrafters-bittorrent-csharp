@@ -132,15 +132,15 @@ internal class Program
                     var (peerId, extensionId) = await Handshake(magnet, peer);
                     Torrent torrent = await MagnetTorrentInfo(magnet, peer);
 
-                    var encoded = Bencode.Encode(new BtValue(torrent.Info));
-                    string hash = Convert.ToHexStringLower(SHA1.HashData(encoded));
-                    Console.WriteLine($"Info Hash: {hash}");
-                    Console.WriteLine($"Piece Length: {torrent.PieceLength}");
-                    Console.WriteLine($"Piece Hashes:");
-                    foreach (var piece in torrent.PieceHashes)
-                    {
-                        Console.WriteLine(Convert.ToHexStringLower(piece));
-                    }
+                    // var encoded = Bencode.Encode(new BtValue(torrent.Info));
+                    // string hash = Convert.ToHexStringLower(SHA1.HashData(encoded));
+                    // Console.WriteLine($"Info Hash: {hash}");
+                    // Console.WriteLine($"Piece Length: {torrent.PieceLength}");
+                    // Console.WriteLine($"Piece Hashes:");
+                    // foreach (var piece in torrent.PieceHashes)
+                    // {
+                    //     Console.WriteLine(Convert.ToHexStringLower(piece));
+                    // }
                     break;
                 }
             default:
