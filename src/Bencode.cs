@@ -16,7 +16,7 @@ public static class Bencode
         return res;
     }
 
-    private static (BtValue, int) DoDecode(ReadOnlySpan<byte> encodedValue)
+    public static (BtValue, int) DoDecode(ReadOnlySpan<byte> encodedValue)
     {
         // Console.WriteLine($"Decoding '{encodedValue}'");
         switch ((char)encodedValue[0])

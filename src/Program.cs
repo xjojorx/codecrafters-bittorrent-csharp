@@ -132,15 +132,17 @@ internal class Program
                     var (peerId, extensionId) = await Handshake(magnet, peer);
                     Torrent torrent = await MagnetTorrentInfo(magnet, peer);
 
-                    // var encoded = Bencode.Encode(new BtValue(torrent.Info));
-                    // string hash = Convert.ToHexStringLower(SHA1.HashData(encoded));
-                    // Console.WriteLine($"Info Hash: {hash}");
-                    // Console.WriteLine($"Piece Length: {torrent.PieceLength}");
-                    // Console.WriteLine($"Piece Hashes:");
-                    // foreach (var piece in torrent.PieceHashes)
-                    // {
-                    //     Console.WriteLine(Convert.ToHexStringLower(piece));
-                    // }
+                    var encoded = Bencode.Encode(new BtValue(torrent.Info));
+                    string hash = Convert.ToHexStringLower(SHA1.HashData(encoded));
+                    Console.WriteLine($"Tracker URL: {torrent.Announce}");
+                    Console.WriteLine($"Length: {torrent.FileLength}");
+                    Console.WriteLine($"Info Hash: {hash}");
+                    Console.WriteLine($"Piece Length: {torrent.PieceLength}");
+                    Console.WriteLine($"Piece Hashes:");
+                    foreach (var piece in torrent.PieceHashes)
+                    {
+                        Console.WriteLine(Convert.ToHexStringLower(piece));
+                    }
                     break;
                 }
             default:
@@ -605,7 +607,7 @@ internal class Program
             // Console.WriteLine(peerId);
             return (peerId, -1);
         }
-        Console.WriteLine("supported");
+        // Console.WriteLine("supported");
         var dict = new Dictionary<string, BtValue>();
         dict["ut_metadata"] = new BtValue(1);
         dict["ut_pex"] = new BtValue(2);
@@ -616,14 +618,14 @@ internal class Program
         extPayload[0] = 0; // extension handshake
         encoded.CopyTo(extPayload, 1);
         await SendMessage(stream, MessageId.Extension, new Memory<byte>(extPayload));
-        Console.WriteLine("Extension handshake sent");
+        // Console.WriteLine("Extension handshake sent");
         msg = await ReadMessage(stream, msgBuffer);
         if (msg.Id != MessageId.Extension)
         {
             throw new Exception($"unexpected message of id {msg.Id}, expected extension (20)");
         }
         payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
-        Console.WriteLine("got ext response");
+        // Console.WriteLine("got ext response");
         if (payload[0] != 0)
         {
             throw new Exception("Not an extension handshake");
@@ -655,18 +657,43 @@ internal class Program
 
         //send request extension message
         await SendMessage(stream, MessageId.Extension, reqPayload);
-        Console.WriteLine("sent extension request");
+        // Console.WriteLine("sent extension request");
 
-        Torrent result = new Torrent
+        var msgBuffer = new byte[4096];
+        var mem = new Memory<byte>(msgBuffer);
+        var msg = await ReadMessage(stream, msgBuffer);
+        if (msg.Id != MessageId.Extension)
+        {
+            throw new Exception($"unexpected message of id {msg.Id}");
+        }
+        var payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
+
+        // if (payload[0] != extensionId)
+        // {
+        //     throw new Exception("extension id mismatch");
+        // }
+        var responseDict = Bencode.Decode(payload.Slice(1));
+
+        int metadataSize = (int)responseDict.AsDict!["total_size"].AsInt!;
+        var metadataBytes = payload.Slice(payload.Length - metadataSize);
+        var info = Bencode.Decode(metadataBytes).AsDict!;
+
+        Torrent res = new Torrent
         {
             Announce = magnet.Announce,
-            //Info = Bencode.Decode(Convert.FromHexString(magnet.InfoHash)).AsDict!,
             FileLength = -1,
             fileName = magnet.FileName,
             PieceLength = -1,
             PieceHashes = [],
         };
-        return result;
+        res.Info = info;
+        // Console.WriteLine(JsonSerializer.Serialize(info));
+        res.FileLength = info["length"].AsInt;
+        res.fileName = info["name"].AsStr!;
+        res.PieceLength = info["piece length"].AsInt;
+        res.PieceHashes = info["pieces"].AsBytes!.Chunk(20).ToList();
+
+        return res;
     }
 
 }
