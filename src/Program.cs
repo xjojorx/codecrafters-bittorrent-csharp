@@ -125,12 +125,13 @@ internal class Program
             case "magnet_info":
                 {
                     string link = param;
-                    var magnet = ParseMagnet(link);
-                    var peersResponse = await GetPeers(magnet);
-                    var peer = peersResponse.Peers.First();
+                    // var magnet = ParseMagnet(link);
+                    // var peersResponse = await GetPeers(magnet);
+                    // var peer = peersResponse.Peers.First();
 
-                    var (peerId, extensionId) = await Handshake(magnet, peer);
-                    Torrent torrent = await MagnetTorrentInfo(magnet, peer);
+                    // var (peerId, extensionId) = await Handshake(magnet, peer);
+                    // Torrent torrent = await MagnetTorrentInfo(magnet, peer);
+                    Torrent torrent = await TorrentFromMagnetLink(link);
 
                     var encoded = Bencode.Encode(new BtValue(torrent.Info));
                     string hash = Convert.ToHexStringLower(SHA1.HashData(encoded));
@@ -143,6 +144,32 @@ internal class Program
                     {
                         Console.WriteLine(Convert.ToHexStringLower(piece));
                     }
+                    break;
+                }
+
+
+            case "magnet_download_piece":
+                {
+                    string outPath = args[2];
+                    string link = args[3];
+                    int pieceIdx = int.Parse(args[4]);
+                    var torrent = await TorrentFromMagnetLink(link);
+                    var peersResponse = await GetPeers(torrent);
+                    var peer = peersResponse.Peers.First();
+
+                    var res = await DownloadPiece(torrent, peer, pieceIdx);
+                    await File.WriteAllBytesAsync(outPath, res);
+                    break;
+                }
+            case "magnet_download":
+                {
+                    string outPath = args[2];
+                    string link = args[3];
+
+                    var torrent = await TorrentFromMagnetLink(link);
+
+                    await DownloadFile(torrent, outPath);
+
                     break;
                 }
             default:
@@ -226,18 +253,18 @@ internal class Program
         };
     }
 
-    private static byte[] BuildHandshake(Torrent torrent)
+    private static byte[] BuildHandshake(Torrent torrent, bool setExtensions)
     {
         var encoded = Bencode.Encode(new BtValue(torrent.Info));
         byte[] hash = SHA1.HashData(encoded);
-        var msg = BuildHandshake(hash);
+        var msg = BuildHandshake(hash, setExtensions);
         return msg;
     }
-    private static byte[] BuildHandshake(Magnet magnet)
+    private static byte[] BuildHandshake(Magnet magnet, bool setExtensions)
     {
-        return BuildHandshake(Convert.FromHexString(magnet.InfoHash));
+        return BuildHandshake(Convert.FromHexString(magnet.InfoHash), setExtensions);
     }
-    private static byte[] BuildHandshake(ReadOnlySpan<byte> hash)
+    private static byte[] BuildHandshake(ReadOnlySpan<byte> hash, bool setExtensions)
     {
         byte[] msg;
         using (var sink = new MemoryStream(capacity: 68))
@@ -245,7 +272,10 @@ internal class Program
             sink.WriteByte(19);
             sink.Write(Encoding.ASCII.GetBytes("BitTorrent protocol"));
             var reserved = new byte[8];
-            reserved[5] = 0x10;
+            if (setExtensions)
+            {
+                reserved[5] = 0x10;
+            }
             sink.Write(reserved);
 
             // var encoded = Bencode.Encode(new BtValue(torrent.Info));
@@ -272,7 +302,7 @@ internal class Program
     }
     private static async Task<string> PerformHandshake(Torrent torrent, Stream stream, Memory<byte> buffer)
     {
-        var msg = BuildHandshake(torrent);
+        var msg = BuildHandshake(torrent, false);
         await stream.WriteAsync(msg);
         var buff = new byte[68];
         int received = await stream.ReadAsync(buff);
@@ -312,7 +342,7 @@ internal class Program
         var msg = await ReadMessage(stream, buff);
         if (msg.Id != MessageId.BitField)
         {
-            throw new Exception($"unexpected message of id {msg.Id}");
+            throw new Exception($"unexpected message of id {msg.Id}, expected bitfield (5)");
         }
         var payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
 
@@ -323,7 +353,7 @@ internal class Program
         msg = await ReadMessage(stream, buff);
         if (msg.Id != MessageId.Unchoke)
         {
-            throw new Exception($"unexpected message of id {msg.Id}");
+            throw new Exception($"unexpected message of id {msg.Id}, expected unchoke (1)");
         }
         payload = mem.Span.Slice(msg.PayloadStart, msg.PayloadLength);
 
@@ -581,7 +611,7 @@ internal class Program
     }
     private static async Task<(string, int)> PerformHandshake(Magnet magnet, Stream stream, Memory<byte> buffer)
     {
-        var handMsg = BuildHandshake(magnet);
+        var handMsg = BuildHandshake(magnet, true);
         await stream.WriteAsync(handMsg);
         var buff = new byte[68];
         int received = await stream.ReadAsync(buff);
@@ -694,6 +724,17 @@ internal class Program
         res.PieceHashes = info["pieces"].AsBytes!.Chunk(20).ToList();
 
         return res;
+    }
+
+    private static async Task<Torrent> TorrentFromMagnetLink(string link)
+    {
+        var magnet = ParseMagnet(link);
+        var peersResponse = await GetPeers(magnet);
+        var peer = peersResponse.Peers.First();
+
+        var (peerId, extensionId) = await Handshake(magnet, peer);
+        Torrent torrent = await MagnetTorrentInfo(magnet, peer);
+        return torrent;
     }
 
 }
